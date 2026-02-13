@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Any Video Downloader",
+  "version": "1.0.0",
+  "description": "Download any video from any website",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": ["https://web.telegram.org/*"],
+      "js": ["telegram-interceptor.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "action": {
+    "default_popup": "index.html"
+  },
+  "permissions": ["activeTab", "tabs", "scripting", "downloads", "cookies"],
+  "host_permissions": ["<all_urls>", "http://localhost:3847/*"]
+}
