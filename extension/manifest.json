@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Any Video Downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Download any video from any website",
   "content_scripts": [
     {
@@ -20,6 +20,10 @@
   "action": {
     "default_popup": "index.html"
   },
-  "permissions": ["activeTab", "tabs", "scripting", "downloads", "cookies"],
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["activeTab", "tabs", "scripting", "downloads", "cookies", "storage"],
   "host_permissions": ["<all_urls>", "http://localhost:3847/*"]
 }

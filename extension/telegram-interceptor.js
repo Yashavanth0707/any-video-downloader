@@ -310,6 +310,8 @@
   }
 
   // ===== LISTEN FOR DOWNLOAD EVENTS =====
+  // Note: video_download events come from external callers; the popup already
+  // gates via its own checkGate(), so we don't double-gate here.
   document.addEventListener("video_download", function (e) {
     if ("single" === e.detail.type) {
       var src = e.detail.video_src;
@@ -458,13 +460,91 @@
     function injectStyles() {
       var style = document.createElement("style");
       style.textContent =
-        ".avd-dl-wrap{max-width:420px;display:flex;justify-content:center;gap:6px;padding:4px 0}" +
+        ".avd-dl-wrap{max-width:420px;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:4px 0}" +
         ".avd-dl-btn{color:#fff;background:linear-gradient(135deg,#3b82f6,#2563eb);padding:5px 14px;border-radius:8px;border:none;cursor:pointer;font-size:12px;font-weight:600;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}" +
         ".avd-dl-btn:hover{opacity:.85}" +
         ".avd-dl-btn:disabled{opacity:.5;cursor:not-allowed}" +
         ".avd-dl-btn .avd-icon{font-size:14px}" +
-        ".avd-dl-progress{font-size:10px;color:#999;text-align:center;margin-top:2px}";
+        ".avd-dl-btn.avd-blocked{background:linear-gradient(135deg,#f59e0b,#d97706);cursor:pointer;opacity:1}" +
+        ".avd-dl-btn.avd-blocked:hover{opacity:.85}" +
+        ".avd-dl-progress{font-size:10px;color:#999;text-align:center;margin-top:2px}" +
+        ".avd-limit-msg{font-size:10px;color:#f59e0b;text-align:center;width:100%;margin-top:2px}";
       document.head.appendChild(style);
+    }
+
+    // ===== DOWNLOAD GATE — ask content script (isolated world) via postMessage =====
+    var _gateCallbacks = {};
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window) return;
+      if (event.data && event.data.type === "AVD_GATE_RESULT" && event.data.requestId) {
+        var cb = _gateCallbacks[event.data.requestId];
+        if (cb) {
+          delete _gateCallbacks[event.data.requestId];
+          cb({ allowed: event.data.allowed, remaining: event.data.remaining });
+        }
+      }
+    });
+
+    function checkGate() {
+      return new Promise(function (resolve) {
+        var requestId = "gate_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        var timeout = setTimeout(function () {
+          delete _gateCallbacks[requestId];
+          resolve({ allowed: true, remaining: 999 }); // allow on timeout
+        }, 3000);
+
+        _gateCallbacks[requestId] = function (result) {
+          clearTimeout(timeout);
+          resolve(result);
+        };
+
+        window.postMessage({ type: "AVD_CHECK_GATE", requestId: requestId }, "*");
+      });
+    }
+
+    function recordDownload(url) {
+      window.postMessage({ type: "AVD_RECORD_DOWNLOAD", url: url || "", title: "telegram_video" }, "*");
+    }
+
+    function openOptionsPage() {
+      window.postMessage({ type: "AVD_OPEN_OPTIONS" }, "*");
+    }
+
+    function showLimitReached(btn, wrap, originalLabel) {
+      btn.className = "avd-dl-btn avd-blocked";
+      btn.innerHTML = '\u26A0 LIMIT REACHED';
+      btn.disabled = false;
+
+      // Remove existing limit message if any
+      var existing = wrap.querySelector(".avd-limit-msg");
+      if (!existing) {
+        var msg = document.createElement("div");
+        msg.className = "avd-limit-msg";
+        msg.textContent = "Free downloads used up — Upgrade to Pro";
+        msg.style.cursor = "pointer";
+        msg.addEventListener("click", function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          openOptionsPage();
+        });
+        wrap.appendChild(msg);
+      }
+
+      btn.addEventListener("click", function handler(e) {
+        e.stopPropagation();
+        e.preventDefault();
+        openOptionsPage();
+        btn.removeEventListener("click", handler);
+      }, { once: true });
+
+      setTimeout(function () {
+        btn.className = "avd-dl-btn";
+        setBtn(btn, originalLabel);
+        // Remove limit message after reset
+        var limitMsg = wrap.querySelector(".avd-limit-msg");
+        if (limitMsg) limitMsg.remove();
+      }, 5000);
     }
 
     // Start download and show progress on button
@@ -486,6 +566,7 @@
 
         if (prog.status === "done") {
           clearInterval(poll);
+          recordDownload(src);
           setBtn(btn, "DONE \u2713");
           btn.disabled = false;
           setTimeout(function () { setBtn(btn, originalLabel); }, 3000);
@@ -504,7 +585,7 @@
     }
 
     // Create a DOWNLOAD button for a single video
-    function createDownloadBtn(videoEl) {
+    function createDownloadBtn(videoEl, wrap) {
       var btn = document.createElement("button");
       btn.className = "avd-dl-btn";
       btn.innerHTML = '<span class="avd-icon">\u2B07</span> DOWNLOAD';
@@ -519,7 +600,16 @@
           setTimeout(function () { setBtn(btn, "DOWNLOAD"); }, 2000);
           return;
         }
-        startDownload(src, btn, "DOWNLOAD");
+
+        setBtnNoIcon(btn, "CHECKING...");
+        btn.disabled = true;
+        checkGate().then(function (gate) {
+          if (!gate.allowed) {
+            showLimitReached(btn, wrap, "DOWNLOAD");
+            return;
+          }
+          startDownload(src, btn, "DOWNLOAD");
+        });
       });
 
       return btn;
@@ -576,7 +666,7 @@
 
     // Create a FORCE DOWNLOAD button
     // Opens media viewer -> grabs video URL -> closes viewer -> downloads
-    function createForceBtn(bubble) {
+    function createForceBtn(bubble, wrap) {
       var btn = document.createElement("button");
       btn.className = "avd-dl-btn";
       btn.innerHTML = '<span class="avd-icon">\u2B07</span> FORCE DOWNLOAD';
@@ -585,39 +675,48 @@
         e.stopPropagation();
         e.preventDefault();
 
-        setBtnNoIcon(btn, "OPENING...");
+        setBtnNoIcon(btn, "CHECKING...");
         btn.disabled = true;
 
-        // Click the video thumbnail/media to open media viewer
-        var clickTarget = bubble.querySelector(videoSelector) ||
-          bubble.querySelector("video") ||
-          bubble.querySelector(".media-video") ||
-          bubble.querySelector(".full-media") ||
-          bubble.querySelector(".media-photo") ||
-          bubble.querySelector(".thumbnail");
+        checkGate().then(function (gate) {
+          if (!gate.allowed) {
+            showLimitReached(btn, wrap, "FORCE DOWNLOAD");
+            return;
+          }
 
-        if (!clickTarget) {
-          setBtnNoIcon(btn, "NO VIDEO");
-          btn.disabled = false;
-          setTimeout(function () { setBtn(btn, "FORCE DOWNLOAD"); }, 2000);
-          return;
-        }
+          setBtnNoIcon(btn, "OPENING...");
 
-        clickTarget.click();
+          // Click the video thumbnail/media to open media viewer
+          var clickTarget = bubble.querySelector(videoSelector) ||
+            bubble.querySelector("video") ||
+            bubble.querySelector(".media-video") ||
+            bubble.querySelector(".full-media") ||
+            bubble.querySelector(".media-photo") ||
+            bubble.querySelector(".thumbnail");
 
-        // Wait for media viewer to open and load the video
-        waitForMediaViewer(5000).then(function (src) {
-          if (!src) {
-            closeMediaViewer();
-            setBtnNoIcon(btn, "NO URL");
+          if (!clickTarget) {
+            setBtnNoIcon(btn, "NO VIDEO");
             btn.disabled = false;
             setTimeout(function () { setBtn(btn, "FORCE DOWNLOAD"); }, 2000);
             return;
           }
 
-          // Start download first, then close the media viewer
-          startDownload(src, btn, "FORCE DOWNLOAD");
-          setTimeout(closeMediaViewer, 500);
+          clickTarget.click();
+
+          // Wait for media viewer to open and load the video
+          waitForMediaViewer(5000).then(function (src) {
+            if (!src) {
+              closeMediaViewer();
+              setBtnNoIcon(btn, "NO URL");
+              btn.disabled = false;
+              setTimeout(function () { setBtn(btn, "FORCE DOWNLOAD"); }, 2000);
+              return;
+            }
+
+            // Start download first, then close the media viewer
+            startDownload(src, btn, "FORCE DOWNLOAD");
+            setTimeout(closeMediaViewer, 500);
+          });
         });
       });
 
@@ -648,13 +747,13 @@
 
         if (anyVideo.length === 1) {
           // Single video - DOWNLOAD button
-          wrap.appendChild(createDownloadBtn(anyVideo[0]));
+          wrap.appendChild(createDownloadBtn(anyVideo[0], wrap));
         } else if (anyVideo.length > 1) {
           // Multiple videos - FORCE DOWNLOAD
-          wrap.appendChild(createForceBtn(bubble));
+          wrap.appendChild(createForceBtn(bubble, wrap));
         } else if (videoTimes.length > 0 && anyVideo.length === 0) {
           // Has video-time indicator but video not yet loaded - FORCE DOWNLOAD
-          wrap.appendChild(createForceBtn(bubble));
+          wrap.appendChild(createForceBtn(bubble, wrap));
         }
 
         bubble.appendChild(wrap);

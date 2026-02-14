@@ -21,3 +21,15 @@ config.optimization.splitChunks = {
     },
 };
 config.optimization.runtimeChunk = false;
+
+// Allow imports from ../shared/
+config.resolve = config.resolve || {};
+config.resolve.alias = {
+    ...(config.resolve.alias || {}),
+    '@shared': path.resolve(__dirname, '../../shared'),
+};
+
+// Remove ModuleScopePlugin so we can import from ../shared/
+config.resolve.plugins = (config.resolve.plugins || []).filter(
+    (plugin) => !plugin || plugin.constructor.name !== 'ModuleScopePlugin'
+);

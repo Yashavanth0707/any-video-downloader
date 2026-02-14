@@ -1,6 +1,9 @@
 /* global chrome */
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import styled, { css } from "styled-components";
+import { supabase } from "@shared/supabaseClient";
+import { canDownload, recordDownload } from "@shared/downloadGate";
+import { FREE_DOWNLOAD_LIMIT } from "@shared/config";
 
 const API = "http://localhost:3847";
 
@@ -17,6 +20,12 @@ function App() {
   const [ytdlpFailed, setYtdlpFailed] = useState(false);
   const progressPollRef = useRef(null);
 
+  // Auth & subscription state
+  const [user, setUser] = useState(null);
+  const [subscriptionStatus, setSubscriptionStatus] = useState("free");
+  const [downloadsRemaining, setDownloadsRemaining] = useState(FREE_DOWNLOAD_LIMIT);
+  const [showUpgradePrompt, setShowUpgradePrompt] = useState(false);
+
   const isTelegram = tab?.url?.includes("web.telegram.org");
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -25,6 +34,28 @@ function App() {
   async function init() {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     setTab(activeTab);
+
+    // Restore auth session
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) {
+        setUser(session.user);
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("subscription_status")
+          .eq("id", session.user.id)
+          .single();
+        if (profile) {
+          setSubscriptionStatus(profile.subscription_status || "free");
+        }
+      }
+    } catch {}
+
+    // Check download allowance
+    try {
+      const gate = await canDownload();
+      setDownloadsRemaining(gate.remaining);
+    } catch {}
 
     let server = false;
     try {
@@ -60,15 +91,40 @@ function App() {
       const info = await r.json();
       setVideoInfo(info);
     } catch (err) {
-      // yt-dlp doesn't support this site — silently fall back to direct download
       setYtdlpFailed(true);
     }
 
     setLoading(false);
   }
 
-  function handleDownloadYtdlp(formatId, label) {
+  /** Gate check — returns true if download is allowed */
+  async function checkGate() {
+    try {
+      const gate = await canDownload();
+      setDownloadsRemaining(gate.remaining);
+      if (!gate.allowed) {
+        setShowUpgradePrompt(true);
+        return false;
+      }
+      return true;
+    } catch {
+      return true; // don't block on errors
+    }
+  }
+
+  /** After a successful download, record it and update remaining */
+  async function afterDownload(url, title) {
+    try {
+      await recordDownload(url || "", title || "video");
+      const gate = await canDownload();
+      setDownloadsRemaining(gate.remaining);
+    } catch {}
+  }
+
+  async function handleDownloadYtdlp(formatId, label) {
     if (!tab?.url) return;
+    if (!(await checkGate())) return;
+
     setDownloading((p) => ({ ...p, [formatId]: true }));
     setError("");
     setSuccessMsg("");
@@ -84,6 +140,7 @@ function App() {
         setError("Download failed: " + chrome.runtime.lastError.message);
       } else {
         setSuccessMsg("Downloading " + label);
+        afterDownload(tab.url, title);
       }
       setDownloading((p) => ({ ...p, [formatId]: false }));
     });
@@ -119,6 +176,8 @@ function App() {
   }, [tab]);
 
   async function handleDownloadTelegram(video, key) {
+    if (!(await checkGate())) return;
+
     setDownloading((p) => ({ ...p, [key]: true }));
     setError("");
     setSuccessMsg("");
@@ -145,6 +204,7 @@ function App() {
           setDownloading((p) => ({ ...p, [key]: false }));
           return;
         }
+        afterDownload(video.src, "telegram_video");
         pollProgress(key, downloadId);
       }).catch((err) => {
         setError("Failed to start download: " + err.message);
@@ -160,6 +220,8 @@ function App() {
     if (video.type === "telegram") {
       return handleDownloadTelegram(video, key);
     }
+
+    if (!(await checkGate())) return;
 
     setDownloading((p) => ({ ...p, [key]: true }));
     setError("");
@@ -189,6 +251,7 @@ function App() {
 
       if (r1?.[0]?.result?.success) {
         setSuccessMsg("Download started!");
+        afterDownload(video.src, filename);
         setDownloading((p) => ({ ...p, [key]: false }));
         return;
       }
@@ -210,6 +273,7 @@ function App() {
         if (data.token) {
           chrome.downloads.download({ url: API + "/api/fetch/" + data.token, filename });
           setSuccessMsg("Download started!");
+          afterDownload(video.src, filename);
           setDownloading((p) => ({ ...p, [key]: false }));
           return;
         }
@@ -220,6 +284,7 @@ function App() {
           setError("Download failed: " + chrome.runtime.lastError.message);
         } else {
           setSuccessMsg("Download started!");
+          afterDownload(video.src, filename);
         }
       });
     } catch (err) {
@@ -314,6 +379,7 @@ function App() {
   }
 
   const options = getQuickOptions();
+  const isPro = subscriptionStatus === "active";
 
   return (
     <Container>
@@ -325,15 +391,63 @@ function App() {
         </div>
       </Header>
 
+      {/* Account Panel */}
+      <AccountPanel>
+        <AccountInfo>
+          <AccountEmail>{user ? user.email : "Guest"}</AccountEmail>
+          <AccountMeta>
+            {isPro ? (
+              <ProBadge>PRO</ProBadge>
+            ) : (
+              <span>{downloadsRemaining}/{FREE_DOWNLOAD_LIMIT} downloads left today</span>
+            )}
+          </AccountMeta>
+        </AccountInfo>
+        <AccountActions>
+          {user ? (
+            !isPro && (
+              <UpgradeBtn onClick={() => chrome.runtime.openOptionsPage()}>
+                Upgrade
+              </UpgradeBtn>
+            )
+          ) : (
+            <LoginBtn onClick={() => chrome.runtime.openOptionsPage()}>
+              Log in
+            </LoginBtn>
+          )}
+        </AccountActions>
+      </AccountPanel>
+
       {serverOk === false && !isTelegram && !domVideos.length && (
         <ServerError>
-          Server not running. Start it with:
-          <CodeBlock>cd server && npm start</CodeBlock>
+          Server error — we will get back to you soon.
         </ServerError>
       )}
 
       {error && <ErrorBox>{error}</ErrorBox>}
       {successMsg && <SuccessBox>{successMsg}</SuccessBox>}
+
+      {/* Upgrade Prompt Overlay */}
+      {showUpgradePrompt && (
+        <UpgradeOverlay>
+          <UpgradeTitle>Download Limit Reached</UpgradeTitle>
+          <UpgradeText>
+            You have used all {FREE_DOWNLOAD_LIMIT} free downloads for today.
+            Upgrade to Pro for unlimited downloads.
+          </UpgradeText>
+          <UpgradeCta onClick={() => chrome.runtime.openOptionsPage()}>
+            View Plans
+          </UpgradeCta>
+          {!user && (
+            <LoginLink onClick={() => chrome.runtime.openOptionsPage()}>
+              Already have an account? Log in
+            </LoginLink>
+          )}
+          <DismissLink onClick={() => setShowUpgradePrompt(false)}>
+            Dismiss
+          </DismissLink>
+        </UpgradeOverlay>
+      )}
 
       {loading && (
         <LoadingBox>
@@ -376,7 +490,7 @@ function App() {
         </VideoSection>
       )}
 
-      {!loading && !videoInfo && domVideos.length === 0 && (
+      {!loading && !videoInfo && domVideos.length === 0 && !showUpgradePrompt && (
         <EmptyMsg>
           {isTelegram
             ? "No video playing. Open a chat with a video and play it first."
@@ -431,7 +545,14 @@ function App() {
         </DomSection>
       )}
 
-      <Footer>Download video from multiple sites</Footer>
+      <Footer>
+        <FooterLink onClick={() => chrome.runtime.openOptionsPage()}>
+          Contact / Help
+        </FooterLink>
+        <FooterLink onClick={() => chrome.tabs.create({ url: "https://chromewebstore.google.com/detail/YOUR_EXTENSION_ID" })}>
+          <StarIcon>&#9733;</StarIcon> Rate Us
+        </FooterLink>
+      </Footer>
     </Container>
   );
 }
@@ -475,6 +596,135 @@ const Subtitle = styled.div`
   margin-top: 1px;
 `;
 
+// ===== Account Panel =====
+
+const AccountPanel = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  background-color: #1e293b;
+  border-bottom: 1px solid #334155;
+`;
+
+const AccountInfo = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+`;
+
+const AccountEmail = styled.div`
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+`;
+
+const AccountMeta = styled.div`
+  font-size: 10px;
+  color: #64748b;
+`;
+
+const AccountActions = styled.div`
+  display: flex;
+  gap: 6px;
+`;
+
+const ProBadge = styled.span`
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: #fff;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  letter-spacing: 0.05em;
+`;
+
+const UpgradeBtn = styled.button`
+  padding: 4px 12px;
+  border: none;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #fff;
+`;
+
+const LoginBtn = styled.button`
+  padding: 4px 12px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  background: transparent;
+  color: #94a3b8;
+
+  &:hover {
+    background-color: #334155;
+    color: #e2e8f0;
+  }
+`;
+
+// ===== Upgrade Prompt =====
+
+const UpgradeOverlay = styled.div`
+  margin: 10px 14px;
+  padding: 16px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+  border: 1px solid #f59e0b44;
+  text-align: center;
+`;
+
+const UpgradeTitle = styled.div`
+  font-size: 14px;
+  font-weight: 700;
+  color: #f59e0b;
+  margin-bottom: 6px;
+`;
+
+const UpgradeText = styled.div`
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 1.5;
+  margin-bottom: 12px;
+`;
+
+const UpgradeCta = styled.button`
+  padding: 8px 24px;
+  border: none;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #fff;
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+`;
+
+const LoginLink = styled.div`
+  font-size: 11px;
+  color: #3b82f6;
+  cursor: pointer;
+  margin-bottom: 4px;
+
+  &:hover { text-decoration: underline; }
+`;
+
+const DismissLink = styled.div`
+  font-size: 10px;
+  color: #475569;
+  cursor: pointer;
+
+  &:hover { color: #94a3b8; }
+`;
+
+// ===== Status Messages =====
+
 const ServerError = styled.div`
   margin: 10px 14px 0;
   padding: 10px 12px;
@@ -484,16 +734,6 @@ const ServerError = styled.div`
   color: #fca5a5;
   border: 1px solid #7f1d1d;
   line-height: 1.5;
-`;
-
-const CodeBlock = styled.div`
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 4px;
-  background-color: #0f172a;
-  font-family: monospace;
-  font-size: 11px;
-  color: #86efac;
 `;
 
 const ErrorBox = styled.div`
@@ -526,6 +766,8 @@ const LoadingDots = styled.div`
   font-size: 13px;
   color: #94a3b8;
 `;
+
+// ===== Video Info Section =====
 
 const VideoSection = styled.div`
   padding: 10px 14px 6px;
@@ -658,6 +900,8 @@ const EmptyMsg = styled.div`
   color: #475569;
 `;
 
+// ===== DOM Videos Section =====
+
 const DomSection = styled.div`
   margin: 4px 14px 0;
   border-top: 1px solid #1e293b;
@@ -757,11 +1001,24 @@ const ProgressText = styled.span`
 
 const Footer = styled.div`
   padding: 8px 14px 12px;
-  text-align: center;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   font-size: 10px;
   color: #475569;
   border-top: 1px solid #1e293b;
   margin-top: auto;
+`;
+
+const StarIcon = styled.span`
+  color: #f59e0b;
+  font-size: 12px;
+`;
+
+const FooterLink = styled.span`
+  color: #3b82f6;
+  cursor: pointer;
+  &:hover { text-decoration: underline; }
 `;
 
 export default App;

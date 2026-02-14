@@ -1,4 +1,6 @@
 node_modules/
 server/downloads/
+server/.env
 popup/build/
 content/build/
+options/build/

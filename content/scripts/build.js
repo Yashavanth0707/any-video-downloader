@@ -21,3 +21,14 @@ config.optimization.splitChunks = {
     },
 };
 config.optimization.runtimeChunk = false;
+
+// @shared alias — lets us import from ../../shared
+config.resolve.alias = {
+    ...(config.resolve.alias || {}),
+    '@shared': path.resolve(__dirname, '../../shared'),
+};
+
+// Remove ModuleScopePlugin so we can import outside src/
+config.resolve.plugins = (config.resolve.plugins || []).filter(
+    (plugin) => !plugin || plugin.constructor.name !== 'ModuleScopePlugin'
+);

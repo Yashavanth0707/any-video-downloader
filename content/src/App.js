@@ -1,5 +1,6 @@
 /* ===== Any Video Downloader - Content Script ===== */
 /* global chrome */
+import { canDownload, recordDownload } from "@shared/downloadGate";
 
 (function () {
   function scanVideos() {
@@ -89,12 +90,56 @@
     return videos;
   }
 
+  // Listen for popup messages
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.action === 'SCAN_VIDEOS') {
       sendResponse({ videos: scanVideos() });
       return true;
     }
     return false;
+  });
+
+  // ===== Download Gate Bridge (isolated world <-> MAIN world) =====
+  // The telegram-interceptor runs in MAIN world and can't access chrome APIs.
+  // It posts messages here; we check the gate and reply back.
+  window.addEventListener("message", async (event) => {
+    if (event.source !== window) return;
+
+    if (event.data?.type === "AVD_CHECK_GATE") {
+      try {
+        const gate = await canDownload();
+        window.postMessage({
+          type: "AVD_GATE_RESULT",
+          requestId: event.data.requestId,
+          allowed: gate.allowed,
+          remaining: gate.remaining,
+        }, "*");
+      } catch {
+        // On error, allow (don't block due to network issues)
+        window.postMessage({
+          type: "AVD_GATE_RESULT",
+          requestId: event.data.requestId,
+          allowed: true,
+          remaining: 999,
+        }, "*");
+      }
+    }
+
+    if (event.data?.type === "AVD_RECORD_DOWNLOAD") {
+      try {
+        await recordDownload(event.data.url || "", event.data.title || "telegram_video");
+      } catch {}
+    }
+
+    if (event.data?.type === "AVD_OPEN_OPTIONS") {
+      try {
+        chrome.runtime.openOptionsPage();
+      } catch {
+        try {
+          chrome.runtime.sendMessage({ action: "OPEN_OPTIONS" });
+        } catch {}
+      }
+    }
   });
 })();
 
