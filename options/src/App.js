@@ -333,7 +333,7 @@ function App() {
                 <PopularBadge>BEST VALUE</PopularBadge>
                 <PlanName>Annual</PlanName>
                 <PlanPrice>{PLANS.annual.label}</PlanPrice>
-                <PlanDesc>Save 58% vs monthly</PlanDesc>
+                <PlanDesc>Save 44% vs monthly</PlanDesc>
                 <PlanFeatures>
                   <li>Unlimited downloads</li>
                   <li>All supported sites</li>

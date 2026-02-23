@@ -15,11 +15,11 @@ export const FREE_DOWNLOAD_LIMIT = 5;
 // ---- Plans ----
 export const PLANS = {
   monthly: {
-    price: 5,
-    label: "$5 / month",
+    price: 3,
+    label: "$3 / month",
   },
   annual: {
-    price: 25,
-    label: "$25 / year",
+    price: 20,
+    label: "$20 / year",
   },
 };
