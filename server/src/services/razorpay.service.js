@@ -94,7 +94,7 @@ async function handleWebhookEvent(event) {
   }
 }
 
-async function createSubscription(userId, email, plan, port) {
+async function createSubscription(userId, email, plan) {
   const planIds = {
     monthly: process.env.RAZORPAY_MONTHLY_PLAN_ID,
     annual: process.env.RAZORPAY_ANNUAL_PLAN_ID,
@@ -117,7 +117,7 @@ async function createSubscription(userId, email, plan, port) {
 
   if (!customerId) {
     const customer = await razorpay.customers.create({
-      name: email.split("@")[0],
+      name: email.split("@")[0].replace(/[^a-zA-Z0-9 ]/g, "") || "User",
       email,
       notes: { supabase_user_id: userId },
     });
@@ -137,11 +137,9 @@ async function createSubscription(userId, email, plan, port) {
       supabase_user_id: userId,
       plan,
     },
-    callback_url: `http://localhost:${port}/payment-success`,
-    callback_method: "get",
   });
 
-  return subscription.short_url;
+  return { subscriptionId: subscription.id };
 }
 
 module.exports = { handleWebhookEvent, createSubscription };

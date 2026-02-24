@@ -1,6 +1,6 @@
 const { Router } = require("express");
 const express = require("express");
-const { webhook, createSubscription } = require("../controllers/razorpay.controller");
+const { webhook, createSubscription, checkoutPage, verifyPayment } = require("../controllers/razorpay.controller");
 
 const router = Router();
 
@@ -70,5 +70,7 @@ router.post("/webhook", express.raw({ type: "application/json" }), webhook);
  *         description: Razorpay/Supabase not configured
  */
 router.post("/create-subscription", createSubscription);
+router.get("/checkout", checkoutPage);
+router.post("/verify-payment", verifyPayment);
 
 module.exports = router;

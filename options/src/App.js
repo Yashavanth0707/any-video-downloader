@@ -27,6 +27,17 @@ function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { init(); }, []);
 
+  // Re-fetch profile when user comes back to this tab (e.g. after checkout)
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState === "visible" && user) {
+        loadProfile(user.id);
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function init() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -152,9 +163,10 @@ function App() {
         throw new Error(err.error || "Failed to create subscription");
       }
 
-      const { url } = await r.json();
-      if (url) {
-        chrome.tabs.create({ url });
+      const { subscriptionId, keyId } = await r.json();
+      if (subscriptionId) {
+        const checkoutUrl = `${API_URL}/api/checkout?subscription_id=${subscriptionId}&key_id=${keyId}`;
+        chrome.tabs.create({ url: checkoutUrl });
       }
     } catch (err) {
       setAuthError(err.message || "Checkout failed");
@@ -303,62 +315,82 @@ function App() {
         )}
 
         {/* ===== Pricing Section ===== */}
-        {!isPro && (
-          <Section>
-            <SectionTitle>Upgrade to Pro</SectionTitle>
-            <SectionDesc>
-              Unlock unlimited video downloads from multiple platforms including Telegram.
-              Free plan includes {FREE_DOWNLOAD_LIMIT} downloads per day.
-            </SectionDesc>
+        <Section>
+          <SectionTitle>{isPro ? "Your Plan" : "Upgrade to Pro"}</SectionTitle>
+          <SectionDesc>
+            {isPro
+              ? "You are on the Pro plan. Enjoy unlimited downloads!"
+              : `Unlock unlimited video downloads from multiple platforms including Telegram. Free plan includes ${FREE_DOWNLOAD_LIMIT} downloads per day.`}
+          </SectionDesc>
 
-            <PricingGrid>
-              <PricingCard>
-                <PlanName>Monthly</PlanName>
-                <PlanPrice>{PLANS.monthly.label}</PlanPrice>
-                <PlanDesc>Billed monthly</PlanDesc>
-                <PlanFeatures>
-                  <li>Unlimited downloads</li>
-                  <li>All supported sites</li>
-                  <li>Priority support</li>
-                </PlanFeatures>
+          <PricingGrid>
+            <PricingCard $active={isPro && profile?.subscription_plan === "monthly"}>
+              {isPro && profile?.subscription_plan === "monthly" && (
+                <CurrentPlanBadge>CURRENT PLAN</CurrentPlanBadge>
+              )}
+              <PlanName>Monthly</PlanName>
+              <PlanPrice>{PLANS.monthly.label}</PlanPrice>
+              <PlanDesc>Billed monthly</PlanDesc>
+              <PlanFeatures>
+                <li>Unlimited downloads</li>
+                <li>All supported sites</li>
+                <li>Priority support</li>
+              </PlanFeatures>
+              {isPro && profile?.subscription_plan === "monthly" ? (
+                <ActivePlanBtn disabled>Active</ActivePlanBtn>
+              ) : isPro ? (
+                <InactivePlanBtn disabled>-</InactivePlanBtn>
+              ) : (
                 <PrimaryBtn
                   onClick={() => handleSubscribe("monthly")}
                   disabled={!!checkoutLoading}
                 >
                   {checkoutLoading === "monthly" ? "Redirecting..." : "Subscribe Monthly"}
                 </PrimaryBtn>
-              </PricingCard>
+              )}
+            </PricingCard>
 
-              <PricingCard $highlight>
+            <PricingCard $highlight={!isPro || profile?.subscription_plan === "annual"} $active={isPro && profile?.subscription_plan === "annual"}>
+              {isPro && profile?.subscription_plan === "annual" ? (
+                <CurrentPlanBadge>CURRENT PLAN</CurrentPlanBadge>
+              ) : (
                 <PopularBadge>BEST VALUE</PopularBadge>
-                <PlanName>Annual</PlanName>
-                <PlanPrice>{PLANS.annual.label}</PlanPrice>
-                <PlanDesc>Save 44% vs monthly</PlanDesc>
-                <PlanFeatures>
-                  <li>Unlimited downloads</li>
-                  <li>All supported sites</li>
-                  <li>Priority support</li>
-                </PlanFeatures>
+              )}
+              <PlanName>Annual</PlanName>
+              <PlanPrice>{PLANS.annual.label}</PlanPrice>
+              <PlanDesc>Save 44% vs monthly</PlanDesc>
+              <PlanFeatures>
+                <li>Unlimited downloads</li>
+                <li>All supported sites</li>
+                <li>Priority support</li>
+              </PlanFeatures>
+              {isPro && profile?.subscription_plan === "annual" ? (
+                <ActivePlanBtn disabled>Active</ActivePlanBtn>
+              ) : isPro ? (
+                <InactivePlanBtn disabled>-</InactivePlanBtn>
+              ) : (
                 <PrimaryBtn
                   onClick={() => handleSubscribe("annual")}
                   disabled={!!checkoutLoading}
                 >
                   {checkoutLoading === "annual" ? "Redirecting..." : "Subscribe Annual"}
                 </PrimaryBtn>
-              </PricingCard>
-            </PricingGrid>
+              )}
+            </PricingCard>
+          </PricingGrid>
 
+          {!isPro && (
             <NoCancelNote>No cancellation available. All sales are final.</NoCancelNote>
+          )}
 
-            {authError && <ErrorMsg>{authError}</ErrorMsg>}
+          {authError && <ErrorMsg>{authError}</ErrorMsg>}
 
-            {!user && (
-              <LoginNote>
-                Please log in or create an account above before subscribing.
-              </LoginNote>
-            )}
-          </Section>
-        )}
+          {!user && !isPro && (
+            <LoginNote>
+              Please log in or create an account above before subscribing.
+            </LoginNote>
+          )}
+        </Section>
 
         {/* ===== Contact / Help Section ===== */}
         <Section>
@@ -639,14 +671,15 @@ const PricingGrid = styled.div`
 `;
 
 const PricingCard = styled.div`
-  background-color: #0f172a;
-  border: 1px solid ${(p) => (p.$highlight ? "#f59e0b" : "#334155")};
+  background-color: ${(p) => (p.$active ? "#0f172a" : "#0f172a")};
+  border: 1px solid ${(p) => (p.$active ? "#22c55e" : p.$highlight ? "#f59e0b" : "#334155")};
   border-radius: 12px;
   padding: 20px;
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  opacity: ${(p) => (p.$active === false ? 0.5 : 1)};
 `;
 
 const PopularBadge = styled.div`
@@ -660,6 +693,52 @@ const PopularBadge = styled.div`
   padding: 3px 10px;
   border-radius: 4px;
   letter-spacing: 0.05em;
+`;
+
+const CurrentPlanBadge = styled.div`
+  position: absolute;
+  top: -10px;
+  right: 16px;
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 4px;
+  letter-spacing: 0.05em;
+`;
+
+const ActivePlanBtn = styled.button`
+  padding: 10px 20px;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: default;
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+  color: #fff;
+  opacity: 1;
+
+  &:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+`;
+
+const InactivePlanBtn = styled.button`
+  padding: 10px 20px;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: default;
+  background: transparent;
+  color: #475569;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
 `;
 
 const PlanName = styled.div`

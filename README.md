@@ -113,9 +113,10 @@ npm install
 
 3. Update `shared/config.js` with your Supabase URL and anon key:
    ```js
-   export const SUPABASE_URL = "https://your_project.supabase.co";
+   export const SUPABASE_URL = "https://your_project_id.supabase.co";
    export const SUPABASE_ANON_KEY = "your_anon_key_here";
    ```
+   > **Where to find these:** Supabase Dashboard → Settings → API → Project URL and `anon` `public` key
 
 4. Go to **Authentication > Providers > Email** and toggle OFF "Confirm email" (for easier development)
 
@@ -123,59 +124,94 @@ npm install
    - Set **Site URL** to `http://localhost:3847/reset-password`
    - Add `http://localhost:3847/reset-password` to **Redirect URLs**
 
-6. Run the following SQL in **SQL Editor** to create required tables:
+6. Run the following SQL in **SQL Editor** to create required tables (safe to run multiple times — skips if already exists):
 
 ```sql
--- Profiles table
-CREATE TABLE IF NOT EXISTS profiles (
-  id uuid REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
-  email text,
-  subscription_status text DEFAULT 'free',
-  subscription_plan text,
-  razorpay_customer_id text,
-  razorpay_subscription_id text,
-  created_at timestamptz DEFAULT now(),
-  updated_at timestamptz DEFAULT now()
+-- ============================================
+-- 1. PROFILES TABLE
+-- ============================================
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email TEXT,
+  subscription_status TEXT DEFAULT 'free',
+  subscription_plan TEXT,
+  razorpay_customer_id TEXT,
+  razorpay_subscription_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
 );
 
-ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Users can view own profile"
-  ON profiles FOR SELECT
-  USING (auth.uid() = id);
-
--- Auto-create profile on signup
-CREATE OR REPLACE FUNCTION handle_new_user()
-RETURNS trigger AS $$
+DO $$
 BEGIN
-  INSERT INTO profiles (id, email)
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE tablename = 'profiles' AND policyname = 'Users can view own profile'
+  ) THEN
+    CREATE POLICY "Users can view own profile"
+      ON public.profiles FOR SELECT
+      USING (auth.uid() = id);
+  END IF;
+END $$;
+
+-- ============================================
+-- 2. AUTO-CREATE PROFILE ON SIGNUP (trigger)
+-- ============================================
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS TRIGGER AS $$
+BEGIN
+  INSERT INTO public.profiles (id, email)
   VALUES (NEW.id, NEW.email);
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 
-CREATE TRIGGER on_auth_user_created
-  AFTER INSERT ON auth.users
-  FOR EACH ROW EXECUTE FUNCTION handle_new_user();
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgname = 'on_auth_user_created'
+  ) THEN
+    CREATE TRIGGER on_auth_user_created
+      AFTER INSERT ON auth.users
+      FOR EACH ROW
+      EXECUTE FUNCTION public.handle_new_user();
+  END IF;
+END $$;
 
--- Downloads table
-CREATE TABLE IF NOT EXISTS downloads (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
-  url text DEFAULT '',
-  title text DEFAULT '',
-  created_at timestamptz DEFAULT now()
+-- ============================================
+-- 3. DOWNLOADS TABLE
+-- ============================================
+CREATE TABLE IF NOT EXISTS public.downloads (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE NOT NULL,
+  url TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT now()
 );
 
-ALTER TABLE downloads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.downloads ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Users can view own downloads"
-  ON downloads FOR SELECT
-  USING (auth.uid() = user_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE tablename = 'downloads' AND policyname = 'Users can view own downloads'
+  ) THEN
+    CREATE POLICY "Users can view own downloads"
+      ON public.downloads FOR SELECT
+      USING (auth.uid() = user_id);
+  END IF;
+END $$;
 
-CREATE POLICY "Users can insert own downloads"
-  ON downloads FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE tablename = 'downloads' AND policyname = 'Users can insert own downloads'
+  ) THEN
+    CREATE POLICY "Users can insert own downloads"
+      ON public.downloads FOR INSERT
+      WITH CHECK (auth.uid() = user_id);
+  END IF;
+END $$;
 ```
 
 ---
@@ -208,19 +244,50 @@ CREATE POLICY "Users can insert own downloads"
 ### Set Up Webhook
 
 8. Go to **Settings > Webhooks > Add New Webhook**
-9. Set webhook URL (use ngrok for local testing):
-   ```bash
-   # Install ngrok: https://ngrok.com
-   ngrok http 3847
-   # Use the HTTPS URL it gives you, e.g.:
-   # https://abc123.ngrok.io/api/webhook
-   ```
-10. Select events:
-    - `subscription.activated`
-    - `subscription.charged`
-    - `subscription.halted`
-    - `subscription.cancelled`
-11. Set a **Secret** and copy it
+9. **Webhook URL:**
+   - **For local testing:** Use ngrok to expose your local server:
+     ```bash
+     # Install ngrok: https://ngrok.com/download
+     ngrok http 3847
+     # Copy the HTTPS URL it gives you, e.g.:
+     # https://abc123.ngrok-free.app
+     ```
+     Then set webhook URL to: `https://abc123.ngrok-free.app/api/webhook`
+   - **For production:** Use your deployed server URL:
+     `https://your-app.onrender.com/api/webhook`
+
+10. **Select these Active Events:**
+    - `subscription.activated` — when a new subscription becomes active
+    - `subscription.charged` — when a recurring payment succeeds
+    - `subscription.pending` — when a payment is pending
+    - `subscription.halted` — when payment fails and subscription is paused
+    - `subscription.cancelled` — when user cancels the subscription
+    - `subscription.completed` — when subscription reaches its end
+
+11. **Set a Webhook Secret:**
+    - Enter a strong secret string (e.g., `whsec_razorpay_myapp_2024_xK9mP3nQ7s`)
+    - Copy this secret — you'll need it for your `.env` file
+    - **Important:** The secret in Razorpay Dashboard and `RAZORPAY_WEBHOOK_SECRET` in `.env` must match exactly
+
+12. Click **Create Webhook**
+
+#### How Webhooks Work
+
+When a payment event occurs, Razorpay sends a POST request to your `/api/webhook` endpoint:
+1. Server verifies the request using HMAC-SHA256 signature (using your webhook secret)
+2. Server reads the event type and updates the user's profile in Supabase accordingly
+3. This handles subscription renewals, cancellations, and failed payments automatically
+
+| Razorpay Event | Profile Update |
+|----------------|---------------|
+| `subscription.activated` | `subscription_status = "active"` |
+| `subscription.charged` | `subscription_status = "active"` (renewal) |
+| `subscription.pending` | `subscription_status = "pending"` |
+| `subscription.halted` | `subscription_status = "past_due"` |
+| `subscription.cancelled` | `subscription_status = "free"` (reset) |
+| `subscription.completed` | `subscription_status = "free"` (reset) |
+
+> **Note:** The `/api/verify-payment` endpoint handles instant activation after checkout. Webhooks act as a backup and handle ongoing lifecycle events (renewals, cancellations, failures).
 
 ---
 
@@ -237,17 +304,51 @@ cp .env.example .env
 
 ```env
 # Razorpay
-RAZORPAY_KEY_ID=rzp_test_your_key_id
-RAZORPAY_KEY_SECRET=your_key_secret
-RAZORPAY_WEBHOOK_SECRET=your_webhook_secret
-RAZORPAY_MONTHLY_PLAN_ID=plan_your_monthly_id
-RAZORPAY_ANNUAL_PLAN_ID=plan_your_annual_id
+RAZORPAY_KEY_ID=rzp_test_XXXXXXXXXX
+RAZORPAY_KEY_SECRET=XXXXXXXXXXXXXXXXXXXXXXXX
+RAZORPAY_WEBHOOK_SECRET=your_webhook_secret_here
+RAZORPAY_MONTHLY_PLAN_ID=plan_XXXXXXXXXXXXXX
+RAZORPAY_ANNUAL_PLAN_ID=plan_XXXXXXXXXXXXXX
 
 # Supabase
-SUPABASE_URL=https://your_project.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
-SUPABASE_ANON_KEY=your_anon_key
+SUPABASE_URL=https://your_project_id.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
+SUPABASE_ANON_KEY=your_anon_key_here
 ```
+
+### Example with Dummy Test Data (for reference)
+
+Below is an example `.env` with fake values showing the expected format. **Do NOT use these values** — replace with your own from Razorpay Dashboard and Supabase Dashboard:
+
+```env
+# Razorpay (Test Mode)
+RAZORPAY_KEY_ID=rzp_test_SJwFWrJICs7xPo
+RAZORPAY_KEY_SECRET=cA2whbeIKgZPzQ9Lea7vrPok
+RAZORPAY_WEBHOOK_SECRET=whsec_razorpay_myapp_2024_xK9mP3nQ7s
+RAZORPAY_MONTHLY_PLAN_ID=plan_SJwMlMZrxs8iSZ
+RAZORPAY_ANNUAL_PLAN_ID=plan_SJwNhPCl44LMn6
+
+# Supabase
+SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFiY2RlZmdoaWprbG1ub3BxcnN0Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSJ9.XXXXXXXXXXXX
+SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFiY2RlZmdoaWprbG1ub3BxcnN0Iiwicm9sZSI6ImFub24ifQ.XXXXXXXXXXXX
+```
+
+### Razorpay Test Cards (for testing payments)
+
+| Card Type | Card Number | Expiry | CVV |
+|-----------|------------|--------|-----|
+| Mastercard (recurring) | `5267 3181 8797 5449` | Any future date | Any 3 digits |
+| Visa (one-time only) | `4111 1111 1111 1111` | Any future date | Any 3 digits |
+
+> **Important:** Use the **Mastercard** number for testing subscriptions. The Visa test card does not support recurring payments.
+
+### Test UPI IDs (for UPI payment testing)
+
+| UPI ID | Result |
+|--------|--------|
+| `success@razorpay` | Payment succeeds |
+| `failure@razorpay` | Payment fails |
 
 ---
 
@@ -456,13 +557,19 @@ cd ../content && npm run build
 ### Step 4: Set Up Production Webhook
 
 1. In Razorpay Dashboard (Live Mode), go to **Settings > Webhooks > Add New Webhook**
-2. Set URL to: `https://yourdomain.com/api/webhook`
-3. Select the same events:
+2. Set Webhook URL to: `https://yourdomain.com/api/webhook`
+3. Select these Active Events:
    - `subscription.activated`
    - `subscription.charged`
+   - `subscription.pending`
    - `subscription.halted`
    - `subscription.cancelled`
-4. Set a **Secret** and update `RAZORPAY_WEBHOOK_SECRET` on your server
+   - `subscription.completed`
+4. Set a **Secret** (use a different secret than test mode)
+5. Update `RAZORPAY_WEBHOOK_SECRET` environment variable on your server with the same secret
+6. Click **Create Webhook**
+
+> **Note:** If you had a test mode webhook, it stays separate. Live mode webhooks only fire for live transactions.
 
 ---
 
@@ -518,3 +625,9 @@ cd ../content && npm run build
 | Forgot password goes to wrong URL | Set Site URL in Supabase to `http://localhost:3847/reset-password` |
 | Extension not detecting videos | Reload the extension and refresh the page |
 | Telegram videos not working | Make sure you play the video first, then click the extension |
+| "Failed to create subscription" | Check Razorpay API keys in `.env` are correct and you're in Test Mode |
+| "Card does not support recurring" | Use Mastercard test card `5267 3181 8797 5449` instead of Visa |
+| Payment successful but plan still "free" | Check server logs for verify-payment errors; ensure webhook is configured |
+| Webhook signature verification failed | Ensure `RAZORPAY_WEBHOOK_SECRET` in `.env` matches the secret in Razorpay Dashboard |
+| "The name format is invalid" | Razorpay rejects special characters in customer name — this is handled automatically |
+| Webhook not reaching local server | Webhooks require a public URL; use ngrok for local testing |
