@@ -1,5 +1,10 @@
 require("dotenv").config();
 
+// Add local bin/ to PATH (for Render deployment where yt-dlp & ffmpeg are in ./bin)
+const path = require("path");
+const localBin = path.join(__dirname, "bin");
+process.env.PATH = localBin + ":" + process.env.PATH;
+
 const app = require("./src/app");
 const { PORT, DOWNLOAD_DIR } = require("./src/config");
 const { cleanOldDownloads } = require("./src/utils/cleanup");
