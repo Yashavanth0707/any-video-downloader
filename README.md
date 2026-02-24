@@ -473,11 +473,20 @@ You can deploy the Express server to any cloud provider. Here are common options
 #### Option B: Render
 
 1. Go to https://render.com and create a **Web Service**
-2. Connect your GitHub repo, set root directory to `server/`
-3. Build command: `npm install`
-4. Start command: `npm start`
-5. Add all environment variables in the **Environment** tab
+2. Connect your GitHub repo
+3. Configure:
+   - **Root Directory:** `server`
+   - **Runtime:** `Node`
+   - **Build Command:** `chmod +x render-build.sh && ./render-build.sh`
+   - **Start Command:** `npm start`
+4. Add all environment variables in the **Environment** tab:
+   - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+   - `RAZORPAY_MONTHLY_PLAN_ID`, `RAZORPAY_ANNUAL_PLAN_ID`
+   - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`
+5. Click **Create Web Service**
 6. You'll get a URL like `https://your-app.onrender.com`
+
+> **Note:** The `render-build.sh` script automatically installs **yt-dlp** and **ffmpeg** on Render. Without this, video downloads will fail.
 
 #### Option C: VPS (DigitalOcean, AWS EC2, etc.)
 
